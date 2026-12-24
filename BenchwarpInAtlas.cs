@@ -3,20 +3,43 @@ using GlobalEnums;
 using System.Collections.Generic;
 using Modding;
 using InventoryPointer;
-namespace AtlasPad {
+using Newtonsoft.Json.Linq;
+namespace AtlasWarp {
 public sealed class Visits {
  public List<string> scenes = new List<string>();
 }
-public sealed class BenchAtlasPad : Mod, ILocalSettings<Visits>, ITogglableMod {
+public sealed class BenchwarpInAtlas : Mod, ILocalSettings<Visits>, ITogglableMod {
  internal static Visits visited=new Visits();
- public BenchAtlasPad():base("BenchAtlasPad"){}
- public override string GetVersion(){return "3.0.0";}
- public void OnLoadLocal(Visits data){visited=data??new Visits();if(visited.scenes==null)visited.scenes=new List<string>();}
+ public BenchwarpInAtlas():base("BenchwarpInAtlas"){}
+ public override string GetVersion(){return "3.1.0";}
+ static bool loadedCurrent;
+ public void OnLoadLocal(Visits data){loadedCurrent=true;visited=data??new Visits();if(visited.scenes==null)visited.scenes=new List<string>();}
  public Visits OnSaveLocal(){return visited;}
- static void ResetVisits(){visited=new Visits();}
+ static void ResetVisits(){loadedCurrent=false;visited=new Visits();}
+ // The API stores local settings under the mod name. Read only this slot,
+ // preferring the new name, and let the API handle writes on normal saves.
+ static void RestoreVisits(int slot){
+  if(loadedCurrent){loadedCurrent=false;return;}
+  visited=new Visits();
+  string path=System.IO.Path.Combine(Application.persistentDataPath,"user"+slot+".modded.json");
+  try{
+   if(!System.IO.File.Exists(path))return;
+   var mods=JObject.Parse(System.IO.File.ReadAllText(path))["modData"] as JObject;
+   if(mods==null)return;
+   var record=(mods["BenchwarpInAtlas"] ?? mods["BenchAtlasPad"]) as JObject;
+   if(record==null)return;
+   var list=record["scenes"] as JArray;
+   if(list!=null)foreach(var item in list){
+    string scene=(string)item;
+    if(!string.IsNullOrEmpty(scene)&&!visited.scenes.Contains(scene))visited.scenes.Add(scene);
+   }
+  }catch(System.Exception ex){Debug.LogWarning("[BenchwarpInAtlas] Could not import visits: "+ex.Message);}
+ }
  public override void Initialize(){
   if(!Pointer.Ready){LogError("CursorInInventory is required");return;}
   BenchAtlas.Install();
+  ModHooks.SavegameLoadHook+=RestoreVisits;
+  Pointer.InventoryClick+=BenchAtlas.Click;
   InControl.InputManager.OnUpdate+=BenchAtlas.PadInput;
   On.GameMap.WorldMap+=World;
   On.GameMap.CloseQuickMap+=Closed;
@@ -30,6 +53,8 @@ public sealed class BenchAtlasPad : Mod, ILocalSettings<Visits>, ITogglableMod {
   ModHooks.HeroUpdateHook-=BenchAtlas.Track;
   ModHooks.NewGameHook-=ResetVisits;
   InControl.InputManager.OnUpdate-=BenchAtlas.PadInput;
+  ModHooks.SavegameLoadHook-=RestoreVisits;
+  Pointer.InventoryClick-=BenchAtlas.Click;
   BenchAtlas.Remove();
  }
  static void World(On.GameMap.orig_WorldMap orig,GameMap map){orig(map);BenchAtlas.Open(map);}
@@ -44,7 +69,7 @@ public sealed class BenchAtlas : MonoBehaviour {
   public Pin(string s,string m,string r,string l,MapZone z){
    scene=s;marker=m;room=r;label=l;zone=z;key="BenchAtlas|"+s+"|";
   }
-  public bool Sat(PlayerData p){return BenchAtlasPad.visited.scenes.Contains(scene) || (p.scenesEncounteredBench!=null && p.scenesEncounteredBench.Contains(key));}
+  public bool Sat(PlayerData p){return BenchwarpInAtlas.visited.scenes.Contains(scene) || (p.scenesEncounteredBench!=null && p.scenesEncounteredBench.Contains(key));}
  }
  static Pin[] pins={
    new Pin("Town","RestBench","Town","德特茅斯",MapZone.TOWN),
@@ -104,7 +129,7 @@ public sealed class BenchAtlas : MonoBehaviour {
   var p=PlayerData.instance;
   if(p==null || !p.atBench || p.respawnType!=1)return;
   foreach(var b in pins) if(p.respawnScene==b.scene && p.respawnMarkerName==b.marker && !b.Sat(p)){
-   BenchAtlasPad.visited.scenes.Add(b.scene);
+   BenchwarpInAtlas.visited.scenes.Add(b.scene);
    break;
   }
  }
@@ -130,7 +155,7 @@ public sealed class BenchAtlas : MonoBehaviour {
  static void Trace(PlayMakerFSM inv,string reason){
   if(!inv)return;
   var gate=inv.FsmVariables.FindFsmBool("Do Not Close");
-  Debug.Log("[BenchAtlasPad] "+reason+" inventory="+inv.ActiveStateName+" pane="+Pane(inv)+" locked="+(gate!=null&&gate.Value));
+  Debug.Log("[BenchwarpInAtlas] "+reason+" inventory="+inv.ActiveStateName+" pane="+Pane(inv)+" locked="+(gate!=null&&gate.Value));
  }
  static bool RequestClose(PlayMakerFSM inv,string reason){
   if(!inv||inv.ActiveStateName!="Opened")return false;
@@ -181,12 +206,12 @@ public sealed class BenchAtlas : MonoBehaviour {
  }
  void Notify(string info){
   notice=info;until=Time.unscaledTime+2.4f;
-  Debug.Log("[BenchAtlasPad] "+info);
+  Debug.Log("[BenchwarpInAtlas] "+info);
  }
  GameMap observed;
  public static void Install(){
   if(active)return;
-  var go=new GameObject("BenchAtlasPad Overlay");
+  var go=new GameObject("BenchwarpInAtlas Overlay");
   DontDestroyOnLoad(go);
   active=go.AddComponent<BenchAtlas>();
  }
@@ -199,7 +224,7 @@ public sealed class BenchAtlas : MonoBehaviour {
   if(!gm.gameMap||gm.IsInSceneTransition||busy)return;
   if(!observed || !observed.transform.IsChildOf(gm.gameMap.transform))observed=gm.gameMap.GetComponentInChildren<GameMap>(true);
   bool panning=observed && observed.isActiveAndEnabled && observed.canPan;
-  if(panning && !wasPanning && !showing && gm.inventoryFSM && MapPane(gm.inventoryFSM)){Debug.Log("[BenchAtlasPad] pan detected");Open(observed);}
+  if(panning && !wasPanning && !showing && gm.inventoryFSM && MapPane(gm.inventoryFSM)){Debug.Log("[BenchwarpInAtlas] pan detected");Open(observed);}
   wasPanning=panning;
   bool toggle=Input.GetKeyDown(KeyCode.F8)||(pad!=null && pad.LeftStickButton.IsPressed && pad.RightStickButton.WasPressed);
   if(!toggle)return;
@@ -212,8 +237,9 @@ public sealed class BenchAtlas : MonoBehaviour {
    standalone=gm.inventoryFSM.ActiveStateName=="Closed";
    Pointer.SetExtraPanel(standalone);
   }
+  Pointer.SetExtraPanel(true);
   grid=true;ready=Time.unscaledTime+.25f;
-  Debug.Log("[BenchAtlasPad] list opened");
+  Debug.Log("[BenchwarpInAtlas] list opened");
  }
  public static void Hide(){if(active)active.Close();}
  int selected=-1;
@@ -239,7 +265,7 @@ public sealed class BenchAtlas : MonoBehaviour {
   Install();
   var a=active;
   if(a.busy)return;
-  if(!a.icon){a.icon=ReadIcon("Bench");a.grey=ReadIcon("Extra.BenchGrey");Debug.Log("[BenchAtlasPad] icons="+(a.icon!=null)+"/"+(a.grey!=null));}
+  if(!a.icon){a.icon=ReadIcon("Bench");a.grey=ReadIcon("Extra.BenchGrey");Debug.Log("[BenchwarpInAtlas] icons="+(a.icon!=null)+"/"+(a.grey!=null));}
   a.standalone=false;a.grid=false;a.painted=false;a.pendingA=false;a.until=0;
   if(!a.showing){a.selected=-1;a.centered=false;a.ready=Time.unscaledTime+.25f;a.mouseMode=true;}
   a.map=m;
@@ -254,10 +280,19 @@ public sealed class BenchAtlas : MonoBehaviour {
   Pointer.SetExtraPanel(false);
   a.showing=true;
   int found=0;foreach(var b in pins)if(b.anchor)found++;
-  Debug.Log("[BenchAtlasPad] map opened, anchors="+found+", camera="+(a.cam?a.cam.name:"none"));
+  Debug.Log("[BenchwarpInAtlas] map opened, anchors="+found+", camera="+(a.cam?a.cam.name:"none"));
  }
  void OnDisable(){Close();}
- void Close(){pendingA=false;selected=-1;centered=false;standalone=false;if(showing){Debug.Log("[BenchAtlasPad] closed");showing=false;grid=false;Pointer.SetExtraPanel(false);}}
+ void Close(){pendingA=false;selected=-1;centered=false;standalone=false;if(showing){Debug.Log("[BenchwarpInAtlas] closed");showing=false;grid=false;Pointer.SetExtraPanel(false);}}
+ public static bool Click(Vector2 point){
+  var a=active;
+  if(!a||!a.showing||!a.painted||!a.OwnsInput(GameManager.instance))return false;
+  foreach(var pin in pins)if(pin.rect.Contains(point)){
+   a.Warp(pin,PlayerData.instance);
+   return true;
+  }
+  return a.grid;
+ }
  void LateUpdate(){
   if(!showing)return;
   if(!HeroController.instance||!GameManager.instance){Close();return;}
@@ -273,10 +308,6 @@ public sealed class BenchAtlas : MonoBehaviour {
   if(Input.GetKeyDown(KeyCode.LeftBracket))Step(-1);
   if(Input.GetKeyDown(KeyCode.RightBracket))Step(1);
 
-  if(Pointer.LeftPressed && painted){
-   var point=Pointer.Position;
-   foreach(var b in pins)if(b.rect.Contains(point)){Warp(b,PlayerData.instance);return;}
-  }
   bool confirm=pendingA || (pad!=null && pad.Action1.WasPressed && !mouseMode && selected>=0) || Input.GetKeyDown(KeyCode.Return);
   pendingA=false;
   if(confirm){
@@ -290,7 +321,7 @@ public sealed class BenchAtlas : MonoBehaviour {
   if(!b.Sat(p)){Notify(b.label+" · 尚未坐过，无法传送");return;}
   var gm=GameManager.instance;
   var hero=HeroController.instance;
-  Debug.Log("[BenchAtlasPad] request "+b.scene+" state="+gm.gameState+" paused="+gm.isPaused+" disablePause="+p.disablePause);
+  Debug.Log("[BenchwarpInAtlas] request "+b.scene+" state="+gm.gameState+" paused="+gm.isPaused+" disablePause="+p.disablePause);
   if(!hero||hero.cState.dead||hero.cState.hazardDeath||gm.IsInSceneTransition||Time.unscaledTime<cooldown){Notify("场景切换中，请稍后再试");return;}
   if(gm.gameState==GameState.CUTSCENE || BossSequenceController.IsInSequence){Notify("请先退出剧情或挑战");return;}
   busy=true;pendingA=false;
@@ -327,12 +358,12 @@ public sealed class BenchAtlas : MonoBehaviour {
    p.respawnScene=b.scene;p.respawnMarkerName=b.marker;p.respawnType=1;p.mapZone=b.zone;
    gm.SetPlayerDataBool("atBench",false);
    gm.TimePasses();
-   Debug.Log("[BenchAtlasPad] respawn "+b.scene+" / "+b.marker);
+   Debug.Log("[BenchwarpInAtlas] respawn "+b.scene+" / "+b.marker);
    gm.ReadyForRespawn(false);
    yield return null;
    while(gm.IsInSceneTransition)yield return null;
    gm.FadeSceneIn();
-   Debug.Log("[BenchAtlasPad] arrived "+gm.GetSceneNameString());
+   Debug.Log("[BenchwarpInAtlas] arrived "+gm.GetSceneNameString());
    Trace(gm.inventoryFSM,"after warp");
   }finally{busy=false;}
  }
@@ -372,7 +403,7 @@ public sealed class BenchAtlas : MonoBehaviour {
    if(r.Contains(mouse) && mouseMode && Pointer.Visible)hover=b;
   }
   Color dark=new Color(.035f,.055f,.10f,.94f);
-  if(!painted){painted=true;Debug.Log("[BenchAtlasPad] drawing "+pins.Length+" pins, visited="+count);}
+  if(!painted){painted=true;Debug.Log("[BenchwarpInAtlas] drawing "+pins.Length+" pins, visited="+count);}
   if(grid||!cam)Box(new Rect(Screen.width*.5f-430*u,Screen.height*.5f-376*u,860*u,752*u),dark);
   foreach(var b in pins){
    var r=b.rect;
